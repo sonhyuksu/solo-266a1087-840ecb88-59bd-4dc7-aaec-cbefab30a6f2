@@ -105,7 +105,17 @@ def free_block(lba: int) -> dict:
 
 
 @app.get("/ranges", tags=["ranges"])
-def query_range(start: int, count: int) -> dict:
+def query_range(start: int, count: int, compact: bool = False) -> dict:
+    """Query the allocation state of ``[start, start+count)``.
+
+    ``compact=true`` returns only the merged inclusive extents
+    (``allocated_extents`` and ``hole_extents``); it is designed for very long
+    ranges because its response grows with the number of extents, not with
+    ``count``.  The default (``compact`` omitted) is the original full response
+    with per-LBA ``allocated_blocks``/``hole_blocks`` lists, unchanged.
+    """
+    if compact:
+        return get_storage().range_extents(start, count)
     return get_storage().range_info(start, count)
 
 

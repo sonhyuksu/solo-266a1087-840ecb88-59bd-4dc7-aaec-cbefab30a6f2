@@ -79,4 +79,49 @@ curl -sS -X POST -H 'Content-Type: application/json' \
 say "12) volume stats"
 curl -sS "$BASE_URL/volume/stats" | python3 -m json.tool
 
+say "13) compact range query [0,21): only merged allocated/hole extents"
+curl -sS "$BASE_URL/ranges?start=0&count=21&compact=true" | python3 -m json.tool
+
+say "14) compact query of [0,100): extents only, no per-LBA lists"
+# VOLUME_BLOCKS must be >= 100 for this query (compose default is 1024)
+curl -sS "$BASE_URL/ranges?start=0&count=100&compact=true" | python3 -m json.tool
+
+say "15) ALL-ZERO block stays allocated in compact output (LBA 5 from step 6)"
+curl -sS "$BASE_URL/blocks/5" | od -An -tx1 | head -1
+curl -sS "$BASE_URL/ranges?start=5&count=1&compact=true" | python3 -m json.tool
+
+say "16) compact distribution follows a committed move"
+# LBA 19 holds BB; LBA 6 is a hole, so this disjoint move succeeds and the
+# compact view moves the allocated extent from 19 to 6.
+curl -sS "$BASE_URL/ranges?start=0&count=21&compact=true" >"$TMP/before_move.json"
+curl -sS -X POST -H 'Content-Type: application/json' \
+  -d '{"source":19,"destination":6,"count":1}' "$BASE_URL/blocks/move" | python3 -m json.tool
+curl -sS "$BASE_URL/ranges?start=0&count=21&compact=true" >"$TMP/after_move.json"
+python3 - "$TMP/before_move.json" "$TMP/after_move.json" <<'PY'
+import json, sys
+before = json.load(open(sys.argv[1]))
+after = json.load(open(sys.argv[2]))
+print("before allocated_extents:", before["allocated_extents"])
+print("after  allocated_extents:", after["allocated_extents"])
+assert before != after, "compact view did not change after the move"
+print("committed move is visible immediately: yes")
+PY
+
+say "17) compact distribution unchanged after a rejected (rolled back) move"
+# Moving [0..1] -> [2..3]: LBA 2 is occupied outside the source range, so the
+# request is rejected with 409 and the transaction rolls back.
+curl -sS "$BASE_URL/ranges?start=0&count=21&compact=true" >"$TMP/before_rollback.json"
+curl -sS -X POST -H 'Content-Type: application/json' \
+  -d '{"source":0,"destination":2,"count":2}' "$BASE_URL/blocks/move" \
+  -o /dev/null -w "move status=%{http_code} (409 = rejected)\n"
+curl -sS "$BASE_URL/ranges?start=0&count=21&compact=true" >"$TMP/after_rollback.json"
+python3 - "$TMP/before_rollback.json" "$TMP/after_rollback.json" <<'PY'
+import json, sys
+before = json.load(open(sys.argv[1]))
+after = json.load(open(sys.argv[2]))
+assert before == after, "compact view changed despite rollback"
+print("rollback leaves the previous distribution intact: yes")
+print("distribution:", after)
+PY
+
 say "done"

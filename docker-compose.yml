@@ -6,13 +6,16 @@ services:
     ports:
       - "8000:8000"
     environment:
-      # SQLite database file lives on the mounted volume so data survives restarts
-      VOLUME_DB_PATH: /data/volume.db
-      # Volume size in 4 KiB blocks (default 1024 = 4 MiB)
-      VOLUME_BLOCKS: "1024"
+      # SQLite database file. It is resolved inside the mounted /data
+      # directory, so an existing database can simply be placed there.
+      # Override if the existing file has another name.
+      VOLUME_DB_PATH: "${VOLUME_DB_PATH:-/data/volume.db}"
+      # Volume size in 4 KiB blocks (default 1024 = 4 MiB). It must be at
+      # least the highest LBA already stored in an existing database.
+      VOLUME_BLOCKS: "${VOLUME_BLOCKS:-1024}"
     volumes:
-      - volume-data:/data
+      # Bind mount (instead of an opaque named volume) so an existing
+      # SQLite volume directory can be mounted directly. Point
+      # VOLUME_DB_DIR at a directory that already contains volume.db.
+      - "${VOLUME_DB_DIR:-./data}:/data"
     restart: unless-stopped
-
-volumes:
-  volume-data:

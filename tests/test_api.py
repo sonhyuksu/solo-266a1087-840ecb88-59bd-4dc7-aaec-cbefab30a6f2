@@ -58,6 +58,88 @@ def test_range_query(client):
     assert body["allocated_extents"] == [{"start": 1, "end": 2}]
 
 
+def test_legacy_range_query_without_compact_is_unchanged(client):
+    client.put("/blocks/1", content=block(1))
+    client.put("/blocks/2", content=block(2))
+    r = client.get("/ranges", params={"start": 0, "count": 4})
+    assert set(r.json()) == {
+        "start",
+        "count",
+        "end_exclusive",
+        "allocated_blocks",
+        "hole_blocks",
+        "allocated_extents",
+        "hole_extents",
+    }
+    # explicit compact=false behaves the same as omitting the parameter
+    explicit = client.get("/ranges", params={"start": 0, "count": 4, "compact": "false"})
+    assert explicit.json() == r.json()
+
+
+def test_compact_range_query_returns_extents_only(client):
+    client.put("/blocks/1", content=block(1))
+    client.put("/blocks/2", content=block(2))
+    client.put("/blocks/5", content=b"\x00" * 4096)  # all-zero still allocated
+    r = client.get("/ranges", params={"start": 0, "count": 8, "compact": "true"})
+    assert r.status_code == 200
+    assert r.json() == {
+        "allocated_extents": [
+            {"start": 1, "end": 2},
+            {"start": 5, "end": 5},
+        ],
+        "hole_extents": [
+            {"start": 0, "end": 0},
+            {"start": 3, "end": 4},
+            {"start": 6, "end": 7},
+        ],
+    }
+    assert "allocated_blocks" not in r.json() and "hole_blocks" not in r.json()
+
+
+def test_compact_range_reflects_move_and_rollback(client):
+    for lba, seed in ((0, 1), (1, 2), (3, 4)):
+        client.put(f"/blocks/{lba}", content=block(seed))
+    before = client.get(
+        "/ranges", params={"start": 0, "count": 8, "compact": "true"}
+    ).json()
+    moved = client.post(
+        "/blocks/move", json={"source": 0, "destination": 2, "count": 4}
+    )
+    assert moved.status_code == 200
+    after = client.get(
+        "/ranges", params={"start": 0, "count": 8, "compact": "true"}
+    ).json()
+    assert after != before
+    assert after["allocated_extents"] == [{"start": 2, "end": 3}, {"start": 5, "end": 5}]
+
+    # Rejected (rolled back) move must leave the previous distribution intact.
+    client.put("/blocks/9", content=block(9))  # blocks destination outside source
+    rejected = client.post(
+        "/blocks/move", json={"source": 0, "destination": 8, "count": 3}
+    )
+    assert rejected.status_code == 409
+    unchanged = client.get(
+        "/ranges", params={"start": 0, "count": 10, "compact": "true"}
+    ).json()
+    assert unchanged["allocated_extents"] == [
+        {"start": 2, "end": 3},
+        {"start": 5, "end": 5},
+        {"start": 9, "end": 9},
+    ]
+
+
+def test_compact_range_validation(client):
+    assert client.get(
+        "/ranges", params={"start": 0, "count": 0, "compact": "true"}
+    ).status_code == 422
+    assert client.get(
+        "/ranges", params={"start": 30, "count": 4, "compact": "true"}
+    ).status_code == 422
+    assert client.get(
+        "/ranges", params={"start": 0, "count": 8, "compact": "maybe"}
+    ).status_code == 422  # boolean parsing
+
+
 def test_move_happy_path_and_source_vacated(client):
     client.put("/blocks/0", content=block(10))
     client.put("/blocks/2", content=block(12))
